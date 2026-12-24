@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USDC CCTP reconciliation: Ethereum to Arbitrum</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-1: #ffffff; --surface-2: #f6f6f4; --rule: #e3e3e0;
+    --text-primary: #191919; --text-secondary: #666666;
+    --series-1: #257de0; --series-2: #f47230;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-1: #191919; --surface-2: #222222; --rule: #333333;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --series-1: #338ced; --series-2: #e76624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .viz-root { background: var(--surface-1); color: var(--text-primary); min-height: 100vh; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 40px 0 8px; }
+  .sub, .note { color: var(--text-secondary); }
+  .note { font-size: 13px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 24px; }
+  .tile { background: var(--surface-2); border-radius: 8px; padding: 14px 16px; }
+  .tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--text-secondary); font-size: 13px; }
+  .chart-wrap { position: relative; height: 300px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--text-secondary); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .scroll { overflow-x: auto; }
+  a { color: var(--series-1); }
+  details { margin-top: 8px; }
+  .banner { background: var(--surface-2); border-left: 3px solid var(--text-secondary); padding: 10px 14px; margin-top: 16px; }
+  code { font-size: 12px; }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <h1>USDC bridge reconciliation: Ethereum to Arbitrum (Circle CCTP V2)</h1>
+  <div class="sub" id="window">Loading…</div>
+  <div class="banner">Portfolio project, not a production service. Built from public Google BigQuery
+    blockchain data; matching is checked on a sample against Circle's public API, not by an independent
+    human audit. <a href="docs/METHODOLOGY.md">Method</a> · <a href="docs/LIMITATIONS.md">Limitations</a> ·
+    <a href="docs/VALIDATION.md">Validation</a></div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <h2>USDC burned on Ethereum for Arbitrum, per day</h2>
+  <div class="chart-wrap"><canvas id="daily" aria-label="Daily USDC burned, by transfer class"></canvas></div>
+  <details><summary>Table view</summary><div class="scroll" id="daily-table"></div></details>
+
+  <h2>Every record, by status</h2>
+  <p class="note">Burns are judged on the Ethereum side of the window. Match: confirmed = one burn and one mint with
+    the same content; inferred = several identical transfers paired in time order; unresolved = identical transfers that
+    cannot be paired one-to-one (not counted as matched).</p>
+  <div class="scroll" id="status-table"></div>
+
+  <h2>Settlement time (burn to mint)</h2>
+  <div class="scroll" id="settle-table"></div>
+
+  <h2>Destination fees executed</h2>
+  <p class="note">Fees paid up front through Circle's TokenMessengerWithFees contract are not part of the message and are not counted.</p>
+  <div class="scroll" id="fee-table"></div>
+
+  <h2>Exceptions</h2>
+  <div class="tiles" id="exc-tiles"></div>
+  <p class="note" id="exc-note"></p>
+
+  <h2>Actionable, in scope</h2>
+  <p class="note">Transfers in scope that did not settle cleanly or could not be judged: overdue, pending, unresolved,
+    mismatched or data-incomplete. A "candidate" source is an earlier burn with identical content: an unverified
+    lead, not a confirmed source.</p>
+  <div class="scroll" id="exc-actionable"></div>
+
+  <h2>Settled, flagged for information</h2>
+  <p class="note">In scope and settled, but not a confirmed match inside the window: delayed settlements, inferred
+    matches of identical transfers, burns settled after the window, and mints of burns from before the window.</p>
+  <div class="scroll" id="exc-info"></div>
+
+  <h2>Outside scope (unsupported)</h2>
+  <p class="note">Records the method does not cover: other source chains, CCTP V1 legacy redemptions, and messages from
+    sender contracts other than Circle's TokenMessengerV2. Counted, not reviewed.</p>
+  <div class="scroll" id="exc-unsupported"></div>
+
+  <p class="note" id="meta" style="margin-top:32px"></p>
+</main>
+<script>
+// Folder with the CSV files exported from sql/06_outputs.sql. Change for a new run.
+const RUN = new URLSearchParams(location.search).get("run") || "results/7d-2026-12-14_to_2026-12-21";
+
+function parseCSV(text) {
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  const [head, ...body] = rows.filter(r => r.length > 1 || r[0] !== "");
+  return body.map(r => Object.fromEntries(head.map((h, j) => [h, r[j] ?? ""])));
+}
+async function load(name) {
+  const r = await fetch(`${RUN}/${name}`);
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+  return parseCSV(await r.text());
+}
+const n = v => (v === "" || v == null ? null : Number(v));
+const fmt = (v, d = 0) => v == null || isNaN(v) ? "–" : v.toLocaleString("en-US", { maximumFractionDigits: d, minimumFractionDigits: d });
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const short = h => h ? `${h.slice(0, 10)}…${h.slice(-6)}` : "";
+const link = (h, base) => h ? `<a href="${base}${esc(h)}" target="_blank" rel="noopener">${short(esc(h))}</a>` : "";
+
+function table(el, rows, cols) {
+  const head = cols.map(c => `<th class="${c.num ? "num" : ""}">${c.label}</th>`).join("");
+  const body = rows.map(r => "<tr>" + cols.map(c => {
+    const v = c.render ? c.render(r) : esc(r[c.key]);
+    return `<td class="${c.num ? "num" : ""}">${v}</td>`;
+  }).join("") + "</tr>").join("");
+  document.getElementById(el).innerHTML = rows.length ? `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : '<p class="note">No rows.</p>';
+}
+const css = k => getComputedStyle(document.body).getPropertyValue(k).trim();
+
+(async () => {
+  try {
+    const [meta, daily, status, settle, fees, exc] = await Promise.all(
+      ["run_metadata.csv", "daily_summary.csv", "status_summary.csv", "settlement_stats.csv", "fees.csv", "exceptions.csv"].map(load));
+    const excSummary = await load("exceptions_summary.csv");
+    const m = meta[0];
+    document.getElementById("window").textContent =
+      `Burns from ${m.window_start} to ${m.window_end} (UTC). Data cutoff ${m.data_cutoff}.`;
+    document.getElementById("meta").textContent =
+      `Run generated ${m.generated_at}. Logs extracted: Ethereum ${m.eth_logs_extracted}, Arbitrum ${m.arb_logs_extracted}. Thresholds: expiry ${m.expiry_hours} h, Fast delayed > ${m.fast_delay_minutes} min, Standard delayed > ${m.standard_delay_minutes} min.`;
+
+    const burns = status.filter(r => r.record_type === "burn");
+    const total = burns.reduce((a, r) => a + n(r.records), 0);
+    const usdc = burns.reduce((a, r) => a + (n(r.usdc) || 0), 0);
+    const sum = pred => burns.filter(pred).reduce((a, r) => a + n(r.records), 0);
+    const settled = conf => sum(r => ["MATCHED", "DELAYED"].includes(r.status) && r.match_confidence === conf);
+    const unresolved = sum(r => r.status === "UNRESOLVED");
+    const pct = x => fmt(total ? x / total * 100 : null, 1) + "%";
+    const med = c => n((settle.find(r => r.transfer_class === c && r.match_confidence === "confirmed") || {}).median_minutes);
+    const tiles = [
+      [fmt(total), "USDC burns in window"],
+      ["$" + fmt(usdc), "USDC burned"],
+      [pct(settled("confirmed")), "Settled, confirmed match"],
+      [pct(settled("inferred")), "Settled, inferred match (identical transfers)"],
+      [fmt(unresolved), "Unresolved (not counted as matched)"],
+      [fmt(med("fast"), 1) + " / " + fmt(med("standard"), 1) + " min", "Median settlement, Fast / Standard (confirmed)"],
+    ];
+    const gaps = n(m.eth_gap_days) + n(m.arb_gap_days);
+    if (gaps > 0) document.getElementById("window").insertAdjacentHTML("afterend",
+      `<div class="banner">Missing blocks in the source data: Ethereum ${fmt(n(m.eth_gap_days))} day(s), Arbitrum ${fmt(n(m.arb_gap_days))} day(s). Affected unsettled transfers are reported as DATA_INCOMPLETE.</div>`);
+    document.getElementById("tiles").innerHTML = tiles.map(([v, l]) => `<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+
+    const days = [...new Set(daily.map(r => r.day))].sort();
+    const series = [["standard", "Standard Transfer", "--series-1"], ["fast", "Fast Transfer", "--series-2"]];
+    new Chart(document.getElementById("daily"), {
+      type: "bar",
+      data: { labels: days, datasets: series.map(([k, label, color]) => ({
+        label, backgroundColor: css(color), borderRadius: 4, borderSkipped: "start",
+        borderColor: css("--surface-1"), borderWidth: { top: 2 }, maxBarThickness: 48,
+        data: days.map(d => n((daily.find(r => r.day === d && r.transfer_class === k) || {}).usdc_burned) || 0) })) },
+      options: { maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        scales: { x: { stacked: true, grid: { display: false }, ticks: { color: css("--text-secondary") } },
+                  y: { stacked: true, grid: { color: css("--rule") }, ticks: { color: css("--text-secondary"), callback: v => "$" + Number(v).toLocaleString("en-US", { notation: "compact" }) } } },
+        plugins: { legend: { position: "top", align: "start", labels: { color: css("--text-primary"), boxWidth: 12 } },
+                   tooltip: { callbacks: { label: c => `${c.dataset.label}: $${fmt(c.parsed.y)}` } } } }
+    });
+    table("daily-table", daily, [
+      { key: "day", label: "Day" }, { key: "transfer_class", label: "Class" },
+      { key: "burns", label: "Burns", num: true }, { label: "USDC burned", num: true, render: r => fmt(n(r.usdc_burned), 2) },
+      { key: "settled_confirmed", label: "Settled (confirmed)", num: true }, { key: "settled_inferred", label: "Settled (inferred)", num: true },
+      { key: "unresolved", label: "Unresolved", num: true }, { label: "Confirmed rate", num: true, render: r => fmt(n(r.confirmed_rate) * 100, 1) + "%" }]);
+    table("status-table", status, [
+      { key: "record_type", label: "Record type" }, { key: "status", label: "Status" }, { key: "match_confidence", label: "Match" },
+      { key: "records", label: "Records", num: true }, { label: "USDC", num: true, render: r => fmt(n(r.usdc), 2) }]);
+    table("settle-table", settle, [
+      { key: "transfer_class", label: "Class" }, { key: "match_confidence", label: "Match" }, { key: "settled", label: "Settled", num: true },
+      { key: "median_minutes", label: "Median (min)", num: true }, { key: "p95_minutes", label: "p95 (min)", num: true },
+      { key: "max_minutes", label: "Max (min)", num: true }, { key: "settled_after_window", label: "Settled after window end", num: true }]);
+    table("fee-table", fees, [
+      { key: "transfer_class", label: "Class" }, { key: "match_confidence", label: "Match" }, { key: "settled", label: "Settled", num: true },
+      { key: "burns_with_fee", label: "With fee", num: true }, { label: "Fees (USDC)", num: true, render: r => fmt(n(r.fees_usdc), 2) },
+      { key: "fee_bps_of_volume", label: "Fee, bps of volume", num: true }, { key: "via_fees_burns", label: "Via fees contract", num: true },
+      { key: "burns_with_hook", label: "With hook", num: true }]);
+    // Exceptions, split by what they need: action, information, or nothing (out of scope).
+    const ACTIONABLE = ["OVERDUE_UNCLAIMED", "PENDING", "UNRESOLVED", "MISMATCHED", "DATA_INCOMPLETE"];
+    const kind = st => st === "UNSUPPORTED" ? "unsupported" : ACTIONABLE.includes(st) ? "actionable" : "info";
+    const count = k => excSummary.filter(r => kind(r.status) === k).reduce((a, r) => a + n(r.records), 0);
+    const totals = { actionable: count("actionable"), info: count("info"), unsupported: count("unsupported") };
+    document.getElementById("exc-tiles").innerHTML = [
+      [fmt(totals.actionable), "Actionable, in scope"], [fmt(totals.info), "Settled, flagged for information"],
+      [fmt(totals.unsupported), "Outside scope (unsupported)"]]
+      .map(([v, l]) => `<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+    const rows = k => exc.filter(r => kind(r.status) === k);
+    const exported = { actionable: rows("actionable").length, info: rows("info").length };
+    const complete = exported.actionable === totals.actionable && exported.info === totals.info;
+    const excCut = n(m.exceptions_truncated);
+    document.getElementById("exc-note").innerHTML =
+      `Totals from <a href="${RUN}/exceptions_summary.csv">exceptions_summary.csv</a> (never capped). ` +
+      `Row export <a href="${RUN}/exceptions.csv">exceptions.csv</a>: ${fmt(n(m.exceptions_exported))} of ${fmt(n(m.exceptions_total))} rows` +
+      (excCut > 0 ? `; ${fmt(excCut)} rows not exported` : "") + ". " +
+      (complete ? "Every in-scope exception row is exported and listed below; only out-of-scope rows were cut."
+                : "<strong>Warning: not every in-scope exception row was exported.</strong>");
+    const cols = extra => [
+      { key: "status", label: "Status" }, { key: "record_type", label: "Type" },
+      { label: "Burn (Ethereum)", render: r => link(r.burn_tx, "https://etherscan.io/tx/") },
+      { label: "Mint (Arbitrum)", render: r => link(r.mint_tx, "https://arbiscan.io/tx/") },
+      { label: "USDC", num: true, render: r => fmt(n(r.amount_usdc), 2) }, ...extra, { key: "reason", label: "Reason" }];
+    table("exc-actionable", rows("actionable"), cols([
+      { label: "Candidate source (unverified)", render: r => r.candidate_source_tx ? link(r.candidate_source_tx, "https://etherscan.io/tx/") + " (candidate)" : "" },
+      { key: "age_hours_at_cutoff", label: "Age at cutoff (h)", num: true }]));
+    const info = rows("info");
+    table("exc-info", info.slice(0, 300), cols([{ key: "match_confidence", label: "Match" },
+      { key: "settle_minutes", label: "Minutes", num: true }]));
+    if (info.length > 300) document.getElementById("exc-info").insertAdjacentHTML("beforeend",
+      `<p class="note">Showing 300 of ${fmt(info.length)} exported rows; all are in exceptions.csv.</p>`);
+    table("exc-unsupported", excSummary.filter(r => kind(r.status) === "unsupported"), [
+      { key: "record_type", label: "Record type" }, { label: "Records", num: true, render: r => fmt(n(r.records)) }]);
+  } catch (e) {
+    document.getElementById("window").textContent = `No results published yet (${e.message}).`;
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+window_start,window_end,lookback_start,data_cutoff,expiry_hours,fast_delay_minutes,standard_delay_minutes,eth_logs_extracted,arb_logs_extracted,eth_gap_days,arb_gap_days,burns_in_window,exceptions_total,exceptions_exported,exceptions_truncated,generated_at
+2026-12-14 00:00:00.000000 UTC,2026-12-21 00:00:00.000000 UTC,2026-12-12 00:00:00.000000 UTC,2026-12-24 16:41:11.000000 UTC,24,15,120,104932,247374,0,0,1363,30086,2000,28086,2026-12-24 17:45:38.790119 UTC

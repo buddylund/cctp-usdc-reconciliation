@@ -1,0 +1,5 @@
+transfer_class,match_confidence,settled,burns_with_fee,fees_usdc,fee_bps_of_volume,via_fees_burns,burns_with_hook
+fast,confirmed,545,539,1782.67,1.002,1,263
+fast,inferred,17,17,44.43,1.0,0,0
+standard,confirmed,742,37,2.47,0.0,1,59
+standard,inferred,56,0,0.0,0.0,0,0

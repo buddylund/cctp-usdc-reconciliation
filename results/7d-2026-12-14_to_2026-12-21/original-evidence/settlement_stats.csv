@@ -1,0 +1,5 @@
+transfer_class,match_confidence,settled,median_minutes,p95_minutes,max_minutes,settled_after_window
+fast,confirmed,545,0.38,1.82,89.55,0
+fast,inferred,17,0.42,1.5,1.5,0
+standard,confirmed,742,17.52,27.28,5652.55,2
+standard,inferred,56,16.68,19.62,21.53,0

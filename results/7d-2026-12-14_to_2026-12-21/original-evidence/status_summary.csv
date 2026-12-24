@@ -1,0 +1,11 @@
+record_type,status,match_confidence,records,usdc
+burn,DELAYED,confirmed,19,12222468.17
+burn,MATCHED,confirmed,1268,62389702.12
+burn,MATCHED,inferred,73,21837310.47
+burn,OVERDUE_UNCLAIMED,no_mint,3,1203.25
+burn_undecoded,DATA_INCOMPLETE,,154,
+legacy_v1_receive,UNSUPPORTED,,77,
+mint_only,DATA_INCOMPLETE,no_burn,7,1935126.39
+mint_prewindow_burn,MATCHED,confirmed,5,4922.87
+other_source_domain,UNSUPPORTED,,29593,
+receive_undecoded,DATA_INCOMPLETE,,154,
